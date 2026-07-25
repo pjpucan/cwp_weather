@@ -2,8 +2,6 @@
 
 A custom WordPress plugin that adds an admin settings page to configure a city and API key, fetches live weather data from the OpenWeatherMap public API, and displays the result on the front end via a shortcode.
 
-Built entirely with WordPress core APIs — no page builders, no off-the-shelf plugin frameworks, no external libraries.
-
 ## Features
 
 - **Admin settings page** under **Settings → Weather Plugin** to save your API key, city, temperature unit, and cache duration.
