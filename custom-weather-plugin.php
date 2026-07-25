@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Custom Weather Plugin
- * Plugin URI:  https://github.com/pjpucan/custom-weather-plugin
+ * Plugin URI:  https://github.com/pjpucan/cwp_weather
  * Description: A custom WordPress plugin that adds an admin settings page to configure a city and API key, fetches live weather data from the OpenWeatherMap public API, and displays the result on the front end via a shortcode.
  * Version:     1.0.0
  * Author:      Patrick Pucan
