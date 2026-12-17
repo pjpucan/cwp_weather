@@ -3,7 +3,9 @@
  * Plugin Name: Custom Weather Plugin
  * Plugin URI:  https://github.com/pjpucan/cwp_weather
  * Description: A custom WordPress plugin that adds an admin settings page to configure a city and API key, fetches live weather data from the OpenWeatherMap public API, and displays the result on the front end via a shortcode.
- * Version:     1.0.0
+ * Version:     1.0.1
+ * Requires at least: 5.0
+ * Requires PHP: 7.4
  * Author:      Patrick Pucan
  * License:     GPL-2.0+
  * Text Domain: custom-weather-plugin
@@ -13,9 +15,34 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Prevent direct access
 }
 
-define( 'CWP_VERSION',    '1.0.0' );
+define( 'CWP_VERSION',    '1.0.1' );
 define( 'CWP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CWP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
+define( 'CWP_ALLOWED_UNITS', array( 'metric', 'imperial', 'standard' ) );
+define( 'CWP_CACHE_MIN', 5 );
+define( 'CWP_CACHE_MAX', 1440 );
+
+/**
+ * Clamp a cache duration (in minutes) to the allowed 5–1440 range.
+ * Prevents 0, which would make the transient never expire.
+ */
+function cwp_clamp_cache_minutes( $minutes ) {
+    return min( CWP_CACHE_MAX, max( CWP_CACHE_MIN, absint( $minutes ) ) );
+}
+
+/**
+ * Normalise a units value to one of the allowed options.
+ */
+function cwp_normalize_units( $units ) {
+    return in_array( $units, CWP_ALLOWED_UNITS, true ) ? $units : 'metric';
+}
+
+/**
+ * Build the transient key for a city + units combination.
+ */
+function cwp_transient_key( $city, $units ) {
+    return 'cwp_weather_' . sanitize_key( $city . '_' . $units );
+}
 
 // ─────────────────────────────────────────────
 // 1. ADMIN SETTINGS PAGE
@@ -93,13 +120,16 @@ function cwp_sanitize_options( $input ) {
     $sanitized                    = array();
     $sanitized['api_key']         = sanitize_text_field( $input['api_key'] ?? '' );
     $sanitized['city_name']       = sanitize_text_field( $input['city_name'] ?? '' );
-    $sanitized['units']           = in_array( $input['units'] ?? 'metric', array( 'metric', 'imperial', 'standard' ), true )
-                                        ? $input['units']
-                                        : 'metric';
-    $sanitized['cache_duration']  = absint( $input['cache_duration'] ?? 30 );
+    $sanitized['units']           = cwp_normalize_units( $input['units'] ?? 'metric' );
+    $sanitized['cache_duration']  = cwp_clamp_cache_minutes( $input['cache_duration'] ?? 30 );
 
-    // Clear cached data whenever settings change
-    delete_transient( 'cwp_weather_' . sanitize_key( $sanitized['city_name'] . '_' . $sanitized['units'] ) );
+    // Clear cached data for both the previous and the new settings,
+    // so a changed city/unit never shows stale weather.
+    $old = get_option( 'cwp_options', array() );
+    if ( ! empty( $old['city_name'] ) ) {
+        delete_transient( cwp_transient_key( $old['city_name'], cwp_normalize_units( $old['units'] ?? 'metric' ) ) );
+    }
+    delete_transient( cwp_transient_key( $sanitized['city_name'], $sanitized['units'] ) );
 
     return $sanitized;
 }
@@ -183,8 +213,8 @@ function cwp_cache_duration_field() {
         id="cwp_cache_duration"
         name="cwp_options[cache_duration]"
         value="<?php echo esc_attr( $value ); ?>"
-        min="5"
-        max="1440"
+        min="<?php echo esc_attr( CWP_CACHE_MIN ); ?>"
+        max="<?php echo esc_attr( CWP_CACHE_MAX ); ?>"
         class="small-text"
     />
     <p class="description"><?php esc_html_e( 'How long to cache the API response (5–1440 minutes). Reduces unnecessary API calls.', 'custom-weather-plugin' ); ?></p>
@@ -247,8 +277,9 @@ function cwp_settings_page() {
 function cwp_fetch_weather( $city, $units = 'metric' ) {
     $options       = get_option( 'cwp_options', array() );
     $api_key       = $options['api_key'] ?? '';
-    $cache_minutes = absint( $options['cache_duration'] ?? 30 );
-    $transient_key = 'cwp_weather_' . sanitize_key( $city . '_' . $units );
+    $cache_minutes = cwp_clamp_cache_minutes( $options['cache_duration'] ?? 30 );
+    $units         = cwp_normalize_units( $units );
+    $transient_key = cwp_transient_key( $city, $units );
 
     if ( empty( $api_key ) ) {
         return new WP_Error(
@@ -286,7 +317,8 @@ function cwp_fetch_weather( $city, $units = 'metric' ) {
 
     if ( 200 !== $status ) {
         $message = $data['message'] ?? __( 'Unknown API error.', 'custom-weather-plugin' );
-        return new WP_Error( 'api_error', esc_html( $message ) );
+        // Escaped on output in the shortcode, not here, to avoid double-escaping.
+        return new WP_Error( 'api_error', $message );
     }
 
     // Cache the successful response
@@ -317,7 +349,7 @@ function cwp_weather_shortcode( $atts ) {
     );
 
     $city  = sanitize_text_field( $atts['city'] );
-    $units = sanitize_text_field( $atts['units'] );
+    $units = cwp_normalize_units( sanitize_text_field( $atts['units'] ) );
     $data  = cwp_fetch_weather( $city, $units );
 
     // Handle errors gracefully
@@ -416,6 +448,8 @@ function cwp_register_styles() {
     );
 }
 add_action( 'wp_enqueue_scripts', 'cwp_register_styles' );
+// Also register in admin so the Live Preview on the settings page is styled.
+add_action( 'admin_enqueue_scripts', 'cwp_register_styles' );
 
 
 // ─────────────────────────────────────────────
@@ -437,11 +471,20 @@ function cwp_activate() {
 
 register_deactivation_hook( __FILE__, 'cwp_deactivate' );
 function cwp_deactivate() {
-    // Remove all cached weather transients on deactivation
+    cwp_delete_all_transients();
+}
+
+/**
+ * Remove all cached weather transients.
+ * Shared by deactivation and uninstall.
+ */
+function cwp_delete_all_transients() {
     global $wpdb;
     $wpdb->query(
-        "DELETE FROM {$wpdb->options}
-         WHERE option_name LIKE '_transient_cwp_weather_%'
-            OR option_name LIKE '_transient_timeout_cwp_weather_%'"
+        $wpdb->prepare(
+            "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
+            $wpdb->esc_like( '_transient_cwp_weather_' ) . '%',
+            $wpdb->esc_like( '_transient_timeout_cwp_weather_' ) . '%'
+        )
     );
 }

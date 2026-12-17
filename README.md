@@ -13,7 +13,7 @@ A custom WordPress plugin that adds an admin settings page to configure a city a
 
 ## Installation
 
-1. Upload the `custom-weather-plugin` folder to `/wp-content/plugins/`.
+1. Upload the `cwp_weather` folder to `/wp-content/plugins/`.
 2. Activate via **Plugins → Installed Plugins**.
 3. Go to **Settings → Weather Plugin** and enter:
    - Your free OpenWeatherMap API key (register at <https://openweathermap.org/api>)
